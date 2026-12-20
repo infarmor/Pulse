@@ -39,6 +39,7 @@ final class VisualizerController {
     /// Natural (unclamped) width of the title text; larger than `titleWidth` means it overflows.
     private(set) var titleNaturalWidth: Double = 0
     private var titleMeasureKey = ""
+    private var lastNotifiedWidth: Double = -1
 
     private let settingsStore = DemoMode.isEnabled
         ? SettingsStore(defaults: UserDefaults(suiteName: "dev.pulsebar.demo") ?? .standard)
@@ -58,11 +59,15 @@ final class VisualizerController {
     private var displayActive = true
     private var lastTotalCallbacks: UInt64 = .max
     private var silentSince: Date?
-    private var animationInterval: TimeInterval = SpectrumTiming.active
+    private var animationInterval: TimeInterval = 1.0 / 30.0
     private var positionAccumulator: TimeInterval = 0
 
+    /// Refresh interval while visualizing, from the user's frame-rate setting.
+    private var activeInterval: TimeInterval {
+        1.0 / Double(max(10, settings.frameRate))
+    }
+
     private enum SpectrumTiming {
-        static let active: TimeInterval = 1.0 / 50.0
         /// Slow probe in "any system audio" mode while everything is silent.
         static let idleProbe: TimeInterval = 1.0 / 4.0
     }
@@ -112,24 +117,62 @@ final class VisualizerController {
         return .primary
     }
 
-    /// Extra capsule width taken by the title (including the gap before the bars).
-    var titleExtraWidth: Double {
-        titleWidth > 0 ? titleWidth + settings.pillSize.metrics.contentSpacing : 0
+    /// Resolved capsule layout (what is shown, paddings, total width).
+    var pillLayout: PillLayout {
+        settings.pillSize.metrics.layout(settings: settings, titleWidth: titleWidth)
     }
 
-    /// Extra (or saved) capsule width from the bar count/thickness/shape, versus 6 default bars.
-    var barsExtraWidth: Double {
-        settings.pillSize.metrics.barsExtraWidth(for: settings)
-    }
-
-    /// Everything that makes the capsule wider than the size preset: title and bars.
-    var pillExtraWidth: Double {
-        titleExtraWidth + barsExtraWidth
-    }
-
-    /// Length of the menu bar status item for the current size, title and bars.
+    /// Length of the menu bar status item for the current size, title and layout.
     var statusItemWidth: Double {
-        settings.pillSize.metrics.statusItemWidth + pillExtraWidth
+        let m = settings.pillSize.metrics
+        return pillLayout.width + (m.statusItemWidth - m.width)
+    }
+
+    /// Per-bar colors for the current color mode.
+    func barColors(count: Int) -> [Color] {
+        let n = max(1, count)
+        switch settings.barColorMode {
+        case .auto:
+            return [Color](repeating: barColor, count: n)
+        case .custom:
+            return [Color](repeating: Color(hex: settings.barColorHex), count: n)
+        case .duo:
+            let first = Color(hex: settings.barColorHex)
+            let second = Color(hex: settings.barColor2Hex)
+            return (0..<n).map { i in
+                first.mix(with: second, by: n > 1 ? Double(i) / Double(n - 1) : 0)
+            }
+        case .rainbow:
+            return (0..<n).map { i in
+                let t = n > 1 ? Double(i) / Double(n - 1) : 0
+                return Color(hue: t * 0.78, saturation: 0.78, brightness: 1.0)
+            }
+        }
+    }
+
+    /// Recomputes the title text/width and tells the status item when its length changes.
+    func refreshPillLayout() {
+        let metrics = settings.pillSize.metrics
+        let text = track.capsuleText(for: settings.titleDisplay)
+        let key = "\(text)|\(metrics.titleFontSize)|\(settings.titleMaxWidth)"
+        if key != titleMeasureKey {
+            titleMeasureKey = key
+            titleText = text
+            if text.isEmpty {
+                titleNaturalWidth = 0
+                titleWidth = 0
+            } else {
+                let font = NSFont.systemFont(ofSize: metrics.titleFontSize, weight: .medium)
+                // A little slack so text that should just fit is never truncated.
+                titleNaturalWidth = ceil(NSAttributedString(string: text, attributes: [.font: font]).size().width) + 2
+                titleWidth = min(settings.titleMaxWidth, titleNaturalWidth)
+            }
+        }
+        let width = statusItemWidth
+        if abs(width - lastNotifiedWidth) > 0.5 {
+            lastNotifiedWidth = width
+            onPillLayoutChange?(width)
+        }
     }
 
     private var zeroBars: [Double] {
@@ -150,27 +193,6 @@ final class VisualizerController {
         } else if peaks.count != settings.barCount {
             peaks = zeroBars
         }
-    }
-
-    /// Recomputes the title text/width and tells the status item when its length changes.
-    func refreshPillLayout() {
-        let metrics = settings.pillSize.metrics
-        let text = track.capsuleText(for: settings.titleDisplay)
-        let key = "\(text)|\(metrics.titleFontSize)|\(settings.titleMaxWidth)|\(barsExtraWidth)"
-        guard key != titleMeasureKey else { return }
-        titleMeasureKey = key
-
-        titleText = text
-        if text.isEmpty {
-            titleNaturalWidth = 0
-            titleWidth = 0
-        } else {
-            let font = NSFont.systemFont(ofSize: metrics.titleFontSize, weight: .medium)
-            // A little slack so SwiftUI never truncates text that should just fit.
-            titleNaturalWidth = ceil(NSAttributedString(string: text, attributes: [.font: font]).size().width) + 2
-            titleWidth = min(settings.titleMaxWidth, titleNaturalWidth)
-        }
-        onPillLayoutChange?(statusItemWidth)
     }
 
     /// Capsule background tint: artwork color when enabled and available.
@@ -329,7 +351,6 @@ final class VisualizerController {
         settings.pillSize = size
         persistSettings()
         refreshPillLayout()
-        onPillLayoutChange?(statusItemWidth)
     }
 
     func updateBarCount(_ value: Int) {
@@ -372,6 +393,57 @@ final class VisualizerController {
         settings.motion = value
         persistSettings()
         applyAnalyzerSettings()
+    }
+
+    func updateVisualStyle(_ value: VisualStyle) {
+        settings.visualStyle = value
+        persistSettings()
+    }
+
+    func updateShowArtwork(_ value: Bool) {
+        settings.showArtwork = value
+        persistSettings()
+        refreshPillLayout()
+    }
+
+    func updateArtworkShape(_ value: ArtworkShape) {
+        settings.artworkShape = value
+        persistSettings()
+    }
+
+    func updateArtworkOnRight(_ value: Bool) {
+        settings.artworkOnRight = value
+        persistSettings()
+        refreshPillLayout()
+    }
+
+    func updateShowBars(_ value: Bool) {
+        settings.showBars = value
+        persistSettings()
+        refreshPillLayout()
+    }
+
+    func updateBarColorMode(_ value: BarColorMode) {
+        settings.barColorMode = value
+        persistSettings()
+    }
+
+    func updateBarColorHex(_ value: String) {
+        settings.barColorHex = value
+        persistSettings()
+    }
+
+    func updateBarColor2Hex(_ value: String) {
+        settings.barColor2Hex = value
+        persistSettings()
+    }
+
+    func updateFrameRate(_ value: Int) {
+        settings.frameRate = VisualizerSettings.frameRateOptions.contains(value) ? value : 30
+        persistSettings()
+        if animationTimer != nil, animationInterval != SpectrumTiming.idleProbe {
+            startAnimationTimer(interval: activeInterval)
+        }
     }
 
     func updateTitleDisplay(_ value: TitleDisplay) {
@@ -538,7 +610,7 @@ final class VisualizerController {
         let needsTimer = isActivelyVisualizing || !analyzer.isSettledAtRest
         if needsTimer {
             guard animationTimer == nil else { return }
-            startAnimationTimer(interval: SpectrumTiming.active)
+            startAnimationTimer(interval: activeInterval)
         } else {
             animationTimer?.invalidate()
             animationTimer = nil
@@ -613,9 +685,9 @@ final class VisualizerController {
         // Publish only visible changes: every publish redraws the status item.
         let updatedPeaks = settings.showPeakCaps ? analyzer.currentPeaks : []
         let barsChanged = updatedBars.count != bars.count
-            || zip(updatedBars, bars).contains(where: { abs($0 - $1) > 0.004 })
+            || zip(updatedBars, bars).contains(where: { abs($0 - $1) > 0.012 })
         let peaksChanged = updatedPeaks.count != peaks.count
-            || zip(updatedPeaks, peaks).contains(where: { abs($0 - $1) > 0.004 })
+            || zip(updatedPeaks, peaks).contains(where: { abs($0 - $1) > 0.012 })
         if barsChanged { bars = updatedBars }
         if peaksChanged { peaks = updatedPeaks }
 
@@ -634,8 +706,8 @@ final class VisualizerController {
         if gateOnLevel && active {
             if audible {
                 silentSince = nil
-                if animationInterval != SpectrumTiming.active {
-                    startAnimationTimer(interval: SpectrumTiming.active)
+                if animationInterval != activeInterval {
+                    startAnimationTimer(interval: activeInterval)
                 }
             } else if analyzer.isSettledAtRest {
                 let since = silentSince ?? now
@@ -644,9 +716,9 @@ final class VisualizerController {
                     startAnimationTimer(interval: SpectrumTiming.idleProbe)
                 }
             }
-        } else if animationInterval != SpectrumTiming.active, animationTimer != nil {
+        } else if animationInterval != activeInterval, animationTimer != nil {
             silentSince = nil
-            startAnimationTimer(interval: SpectrumTiming.active)
+            startAnimationTimer(interval: activeInterval)
         }
 
         if !isActivelyVisualizing && analyzer.isSettledAtRest {
@@ -654,5 +726,14 @@ final class VisualizerController {
             if settings.showPeakCaps { peaks = zeroBars }
             updateAnimationTimerState()
         }
+    }
+}
+
+
+extension Color {
+    /// `#RRGGBB` string to a color (falls back to white for malformed input).
+    init(hex: String) {
+        let c = BarPalette.components(fromHex: hex) ?? (1, 1, 1)
+        self.init(.sRGB, red: c.red, green: c.green, blue: c.blue, opacity: 1)
     }
 }

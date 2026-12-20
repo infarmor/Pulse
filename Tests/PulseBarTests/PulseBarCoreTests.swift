@@ -267,6 +267,49 @@ struct PulseBarCoreTests {
         #expect(VisualizerSettings().barCount == 6)
     }
 
+    @Test("Capsule layout: defaults match the size preset, hiding parts shrinks it")
+    func pillLayout() {
+        for size in PillSize.allCases {
+            let m = size.metrics
+            let base = m.layout(settings: VisualizerSettings(), titleWidth: 0)
+            #expect(abs(base.width - m.width) < 0.0001, "default width must equal the preset for \(size)")
+            #expect(base.showArtwork && base.showBars && !base.showTitle)
+        }
+        let m = PillSize.regular.metrics
+        let noArt = m.layout(settings: VisualizerSettings(showArtwork: false), titleWidth: 0)
+        #expect(noArt.width < m.width && abs(noArt.width - (m.width - m.artwork)) < 0.0001)
+        #expect(noArt.leadingPadding == m.trailingPadding)
+        let right = m.layout(settings: VisualizerSettings(artworkOnRight: true), titleWidth: 0)
+        #expect(right.leadingPadding == m.trailingPadding && right.trailingPadding == m.artworkInset)
+        #expect(abs(right.width - m.width) < 0.0001)
+        let titleOnly = m.layout(settings: VisualizerSettings(showArtwork: false, showBars: false), titleWidth: 90)
+        #expect(titleOnly.showTitle && !titleOnly.showBars && !titleOnly.showArtwork)
+        #expect(abs(titleOnly.width - (90 + 2 * m.trailingPadding)) < 0.0001)
+        // Never an empty capsule.
+        let empty = m.layout(settings: VisualizerSettings(showArtwork: false, showBars: false), titleWidth: 0)
+        #expect(empty.showBars)
+    }
+
+    @Test("Color settings: hex parsing, validation and defaults")
+    func colorSettings() throws {
+        let c = try #require(BarPalette.components(fromHex: "#FF8000"))
+        #expect(abs(c.red - 1) < 0.001 && abs(c.green - 128.0 / 255) < 0.001 && c.blue == 0)
+        #expect(BarPalette.components(fromHex: "0A84FF") != nil)
+        #expect(BarPalette.components(fromHex: "nope") == nil)
+        #expect(BarPalette.swatches.allSatisfy { BarPalette.components(fromHex: $0) != nil })
+        let bad = VisualizerSettings(barColorMode: .duo, barColorHex: "zzz", frameRate: 7)
+        #expect(bad.barColorHex == "#0A84FF" && bad.frameRate == 30)
+        let defaults = VisualizerSettings()
+        #expect(defaults.visualStyle == .bars && defaults.showArtwork && defaults.showBars)
+        #expect(defaults.barColorMode == .auto && defaults.frameRate == 30)
+        let custom = VisualizerSettings(
+            visualStyle: .dots, showArtwork: false, artworkShape: .rounded, artworkOnRight: true,
+            showBars: false, barColorMode: .rainbow, barColorHex: "#30D158", barColor2Hex: "#FF375F", frameRate: 20
+        )
+        let data = try JSONEncoder().encode(custom)
+        #expect(try JSONDecoder().decode(VisualizerSettings.self, from: data) == custom)
+    }
+
     @Test("Capsule text follows the display mode")
     func capsuleText() {
         let playing = TrackInfo(title: "Song", artist: "Band", state: .playing)

@@ -115,6 +115,79 @@ public enum BarShape: String, CaseIterable, Codable, Sendable, Identifiable {
     }
 }
 
+/// How the spectrum is drawn.
+public enum VisualStyle: String, CaseIterable, Codable, Sendable, Identifiable {
+    case bars
+    case wave
+    case dots
+
+    public var id: String { rawValue }
+
+    public var localizedName: String {
+        switch self {
+        case .bars: return "Полосы"
+        case .wave: return "Волна"
+        case .dots: return "Точки"
+        }
+    }
+}
+
+/// Shape of the cover thumbnail in the capsule.
+public enum ArtworkShape: String, CaseIterable, Codable, Sendable, Identifiable {
+    case circle
+    case rounded
+
+    public var id: String { rawValue }
+
+    public var localizedName: String {
+        switch self {
+        case .circle: return "Круг"
+        case .rounded: return "Скруглённая"
+        }
+    }
+}
+
+/// Where the spectrum gets its color.
+public enum BarColorMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    /// Cover color when "match cover" is on, otherwise the menu bar's own color.
+    case auto
+    case custom
+    /// Smooth blend from the first to the second color, left to right.
+    case duo
+    /// A hue per bar, warm (bass) to cool (treble).
+    case rainbow
+
+    public var id: String { rawValue }
+
+    public var localizedName: String {
+        switch self {
+        case .auto: return "Авто"
+        case .custom: return "Свой цвет"
+        case .duo: return "Два цвета"
+        case .rainbow: return "Радуга"
+        }
+    }
+}
+
+/// Preset swatches and hex helpers for custom colors.
+public enum BarPalette {
+    public static let swatches: [String] = [
+        "#FF375F", "#FF9F0A", "#FFD60A", "#30D158", "#64D2FF", "#0A84FF", "#BF5AF2", "#FFFFFF"
+    ]
+
+    /// Parses `#RRGGBB` (the `#` is optional) into 0...1 components.
+    public static func components(fromHex hex: String) -> (red: Double, green: Double, blue: Double)? {
+        var text = hex.trimmingCharacters(in: .whitespaces)
+        if text.hasPrefix("#") { text.removeFirst() }
+        guard text.count == 6, let value = UInt32(text, radix: 16) else { return nil }
+        return (
+            Double((value >> 16) & 0xFF) / 255,
+            Double((value >> 8) & 0xFF) / 255,
+            Double(value & 0xFF) / 255
+        )
+    }
+}
+
 /// How quickly the bars react and fall back.
 public enum MotionStyle: String, CaseIterable, Codable, Sendable, Identifiable {
     case smooth
@@ -252,6 +325,49 @@ extension PillMetrics {
     }
 }
 
+/// Resolved layout of the capsule contents for one set of settings.
+public struct PillLayout: Sendable, Equatable {
+    public let showArtwork: Bool
+    public let showTitle: Bool
+    public let showBars: Bool
+    public let leadingPadding: Double
+    public let trailingPadding: Double
+    /// Width of the spectrum area (fixed, centered content).
+    public let barsAreaWidth: Double
+    /// Total capsule width.
+    public let width: Double
+}
+
+extension PillMetrics {
+    /// Width of the spectrum area in the default layout (6 default bars).
+    public var baseBarsArea: Double {
+        width - artworkInset - artwork - contentSpacing - trailingPadding
+    }
+
+    /// Lays out artwork, title and spectrum. Never returns an empty capsule: if everything
+    /// else is hidden, the spectrum stays visible.
+    public func layout(settings: VisualizerSettings, titleWidth: Double) -> PillLayout {
+        let showTitle = titleWidth > 0
+        let showArtwork = settings.showArtwork
+        let showBars = settings.showBars || (!showArtwork && !showTitle)
+        let barsArea = baseBarsArea + barsExtraWidth(for: settings)
+
+        var content = 0.0
+        var count = 0
+        if showArtwork { content += artwork; count += 1 }
+        if showTitle { content += titleWidth; count += 1 }
+        if showBars { content += barsArea; count += 1 }
+
+        let lead = (showArtwork && !settings.artworkOnRight) ? artworkInset : trailingPadding
+        let trail = (showArtwork && settings.artworkOnRight) ? artworkInset : trailingPadding
+        let total = lead + content + contentSpacing * Double(max(0, count - 1)) + trail
+        return PillLayout(
+            showArtwork: showArtwork, showTitle: showTitle, showBars: showBars,
+            leadingPadding: lead, trailingPadding: trail, barsAreaWidth: barsArea, width: total
+        )
+    }
+}
+
 /// Health state of the CoreAudio process tap stream.
 public enum AudioTapStatus: Equatable, Sendable {
     case idle
@@ -294,6 +410,19 @@ public struct VisualizerSettings: Codable, Equatable, Sendable {
     public static let titleWidthRange: ClosedRange<Double> = 60...240
     public static let barThicknessRange: ClosedRange<Double> = 0.6...1.6
     public static let barCountOptions = [6, 8, 10, 12]
+    /// Spectrum refresh rates (frames per second). Lower = less CPU.
+    public static let frameRateOptions = [20, 30, 50]
+
+    public var visualStyle: VisualStyle
+    public var showArtwork: Bool
+    public var artworkShape: ArtworkShape
+    /// Put the cover at the right end of the capsule instead of the left.
+    public var artworkOnRight: Bool
+    public var showBars: Bool
+    public var barColorMode: BarColorMode
+    public var barColorHex: String
+    public var barColor2Hex: String
+    public var frameRate: Int
 
     /// Number of equalizer bars.
     public var barCount: Int
@@ -327,7 +456,16 @@ public struct VisualizerSettings: Codable, Equatable, Sendable {
         gradientBars: Bool = false,
         glowBars: Bool = false,
         showPeakCaps: Bool = false,
-        motion: MotionStyle = .balanced
+        motion: MotionStyle = .balanced,
+        visualStyle: VisualStyle = .bars,
+        showArtwork: Bool = true,
+        artworkShape: ArtworkShape = .circle,
+        artworkOnRight: Bool = false,
+        showBars: Bool = true,
+        barColorMode: BarColorMode = .auto,
+        barColorHex: String = "#0A84FF",
+        barColor2Hex: String = "#BF5AF2",
+        frameRate: Int = 30
     ) {
         self.equalizerStyle = equalizerStyle
         self.onlyWhenMusicPlaying = onlyWhenMusicPlaying
@@ -348,6 +486,15 @@ public struct VisualizerSettings: Codable, Equatable, Sendable {
         self.glowBars = glowBars
         self.showPeakCaps = showPeakCaps
         self.motion = motion
+        self.visualStyle = visualStyle
+        self.showArtwork = showArtwork
+        self.artworkShape = artworkShape
+        self.artworkOnRight = artworkOnRight
+        self.showBars = showBars
+        self.barColorMode = barColorMode
+        self.barColorHex = BarPalette.components(fromHex: barColorHex) == nil ? "#0A84FF" : barColorHex
+        self.barColor2Hex = BarPalette.components(fromHex: barColor2Hex) == nil ? "#BF5AF2" : barColor2Hex
+        self.frameRate = Self.frameRateOptions.contains(frameRate) ? frameRate : 30
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -355,6 +502,8 @@ public struct VisualizerSettings: Codable, Equatable, Sendable {
         case tintBarsWithArtwork, pillBackground, tintGlassWithArtwork
         case titleDisplay, titleMaxWidth, titleScrolls, tintTitleWithArtwork
         case barCount, barShape, barThickness, gradientBars, glowBars, showPeakCaps, motion
+        case visualStyle, showArtwork, artworkShape, artworkOnRight, showBars
+        case barColorMode, barColorHex, barColor2Hex, frameRate
     }
 
     /// Tolerates settings saved by older versions (missing keys fall back to defaults).
@@ -384,7 +533,16 @@ public struct VisualizerSettings: Codable, Equatable, Sendable {
             gradientBars: (try? c.decodeIfPresent(Bool.self, forKey: .gradientBars)) ?? defaults.gradientBars,
             glowBars: (try? c.decodeIfPresent(Bool.self, forKey: .glowBars)) ?? defaults.glowBars,
             showPeakCaps: (try? c.decodeIfPresent(Bool.self, forKey: .showPeakCaps)) ?? defaults.showPeakCaps,
-            motion: (try? c.decodeIfPresent(MotionStyle.self, forKey: .motion)) ?? defaults.motion
+            motion: (try? c.decodeIfPresent(MotionStyle.self, forKey: .motion)) ?? defaults.motion,
+            visualStyle: (try? c.decodeIfPresent(VisualStyle.self, forKey: .visualStyle)) ?? defaults.visualStyle,
+            showArtwork: (try? c.decodeIfPresent(Bool.self, forKey: .showArtwork)) ?? defaults.showArtwork,
+            artworkShape: (try? c.decodeIfPresent(ArtworkShape.self, forKey: .artworkShape)) ?? defaults.artworkShape,
+            artworkOnRight: (try? c.decodeIfPresent(Bool.self, forKey: .artworkOnRight)) ?? defaults.artworkOnRight,
+            showBars: (try? c.decodeIfPresent(Bool.self, forKey: .showBars)) ?? defaults.showBars,
+            barColorMode: (try? c.decodeIfPresent(BarColorMode.self, forKey: .barColorMode)) ?? defaults.barColorMode,
+            barColorHex: (try? c.decodeIfPresent(String.self, forKey: .barColorHex)) ?? defaults.barColorHex,
+            barColor2Hex: (try? c.decodeIfPresent(String.self, forKey: .barColor2Hex)) ?? defaults.barColor2Hex,
+            frameRate: (try? c.decodeIfPresent(Int.self, forKey: .frameRate)) ?? defaults.frameRate
         )
     }
 }

@@ -15,6 +15,8 @@ final class VisualizerController {
     /// Bar tint extracted from the current artwork (`nil` for grayscale / missing covers).
     var artworkAccent: Color?
     var bars: [Double] = [Double](repeating: 0, count: SpectrumAnalyzer.barCount)
+    /// Falling peak markers (empty unless peak caps are enabled).
+    var peaks: [Double] = []
     var settings: VisualizerSettings
     var audioStatus: AudioTapStatus = .idle
     var automationPermissionDenied = false
@@ -68,6 +70,8 @@ final class VisualizerController {
     init() {
         self.settings = DemoMode.settingsOverride ?? settingsStore.load()
         self.sampleScratch = [Float](repeating: 0, count: analyzer.fftSize)
+        self.bars = [Double](repeating: 0, count: settings.barCount)
+        applyAnalyzerSettings()
         self.launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
 
         self.audioEngine = CoreAudioTapEngine(ringBuffer: ringBuffer) { [weak self] status in
@@ -113,16 +117,46 @@ final class VisualizerController {
         titleWidth > 0 ? titleWidth + settings.pillSize.metrics.contentSpacing : 0
     }
 
-    /// Length of the menu bar status item for the current size and title.
+    /// Extra (or saved) capsule width from the bar count/thickness/shape, versus 6 default bars.
+    var barsExtraWidth: Double {
+        settings.pillSize.metrics.barsExtraWidth(for: settings)
+    }
+
+    /// Everything that makes the capsule wider than the size preset: title and bars.
+    var pillExtraWidth: Double {
+        titleExtraWidth + barsExtraWidth
+    }
+
+    /// Length of the menu bar status item for the current size, title and bars.
     var statusItemWidth: Double {
-        settings.pillSize.metrics.statusItemWidth + titleExtraWidth
+        settings.pillSize.metrics.statusItemWidth + pillExtraWidth
+    }
+
+    private var zeroBars: [Double] {
+        [Double](repeating: 0, count: settings.barCount)
+    }
+
+    /// Pushes bar count, motion and peak-cap settings into the analyzer.
+    private func applyAnalyzerSettings() {
+        analyzer.setBarCount(settings.barCount)
+        analyzer.attackTime = settings.motion.attackTime
+        analyzer.decayTime = settings.motion.decayTime
+        analyzer.tracksPeaks = settings.showPeakCaps
+        if bars.count != settings.barCount {
+            bars = zeroBars
+        }
+        if !settings.showPeakCaps {
+            peaks = []
+        } else if peaks.count != settings.barCount {
+            peaks = zeroBars
+        }
     }
 
     /// Recomputes the title text/width and tells the status item when its length changes.
     func refreshPillLayout() {
         let metrics = settings.pillSize.metrics
         let text = track.capsuleText(for: settings.titleDisplay)
-        let key = "\(text)|\(metrics.titleFontSize)|\(settings.titleMaxWidth)"
+        let key = "\(text)|\(metrics.titleFontSize)|\(settings.titleMaxWidth)|\(barsExtraWidth)"
         guard key != titleMeasureKey else { return }
         titleMeasureKey = key
 
@@ -194,7 +228,7 @@ final class VisualizerController {
     func handleSystemDidWake() {
         ringBuffer.reset()
         analyzer.reset()
-        bars = [Double](repeating: 0, count: SpectrumAnalyzer.barCount)
+        bars = zeroBars
         audioEngine?.start()
         musicBridge.refreshFullState()
         updateAnimationTimerState()
@@ -207,7 +241,7 @@ final class VisualizerController {
         if !active {
             animationTimer?.invalidate()
             animationTimer = nil
-            bars = [Double](repeating: 0, count: SpectrumAnalyzer.barCount)
+            bars = zeroBars
             analyzer.reset()
         }
         syncAudioIOState()
@@ -296,6 +330,48 @@ final class VisualizerController {
         persistSettings()
         refreshPillLayout()
         onPillLayoutChange?(statusItemWidth)
+    }
+
+    func updateBarCount(_ value: Int) {
+        settings.barCount = min(16, max(4, value))
+        persistSettings()
+        applyAnalyzerSettings()
+        refreshPillLayout()
+    }
+
+    func updateBarShape(_ value: BarShape) {
+        settings.barShape = value
+        persistSettings()
+        refreshPillLayout()
+    }
+
+    func updateBarThickness(_ value: Double) {
+        settings.barThickness = min(VisualizerSettings.barThicknessRange.upperBound,
+                                    max(VisualizerSettings.barThicknessRange.lowerBound, value))
+        persistSettings()
+        refreshPillLayout()
+    }
+
+    func updateGradientBars(_ value: Bool) {
+        settings.gradientBars = value
+        persistSettings()
+    }
+
+    func updateGlowBars(_ value: Bool) {
+        settings.glowBars = value
+        persistSettings()
+    }
+
+    func updateShowPeakCaps(_ value: Bool) {
+        settings.showPeakCaps = value
+        persistSettings()
+        applyAnalyzerSettings()
+    }
+
+    func updateMotion(_ value: MotionStyle) {
+        settings.motion = value
+        persistSettings()
+        applyAnalyzerSettings()
     }
 
     func updateTitleDisplay(_ value: TitleDisplay) {
@@ -490,8 +566,9 @@ final class VisualizerController {
 
         if DemoMode.isEnabled {
             bars = track.state == .playing
-                ? DemoMode.bars(at: now.timeIntervalSinceReferenceDate)
-                : [Double](repeating: 0, count: SpectrumAnalyzer.barCount)
+                ? DemoMode.bars(at: now.timeIntervalSinceReferenceDate, count: settings.barCount)
+                : zeroBars
+            peaks = settings.showPeakCaps ? bars.map { min(1, $0 + 0.12) } : []
             return
         }
 
@@ -534,9 +611,13 @@ final class VisualizerController {
             deltaTime: dt
         )
         // Publish only visible changes: every publish redraws the status item.
-        if zip(updatedBars, bars).contains(where: { abs($0 - $1) > 0.004 }) {
-            bars = updatedBars
-        }
+        let updatedPeaks = settings.showPeakCaps ? analyzer.currentPeaks : []
+        let barsChanged = updatedBars.count != bars.count
+            || zip(updatedBars, bars).contains(where: { abs($0 - $1) > 0.004 })
+        let peaksChanged = updatedPeaks.count != peaks.count
+            || zip(updatedPeaks, peaks).contains(where: { abs($0 - $1) > 0.004 })
+        if barsChanged { bars = updatedBars }
+        if peaksChanged { peaks = updatedPeaks }
 
         // Advance the scrubber twice a second instead of every frame (keeps the popover calm).
         if isPopoverOpen && track.state == .playing && track.duration > 0 {
@@ -569,7 +650,8 @@ final class VisualizerController {
         }
 
         if !isActivelyVisualizing && analyzer.isSettledAtRest {
-            bars = [Double](repeating: 0, count: SpectrumAnalyzer.barCount)
+            bars = zeroBars
+            if settings.showPeakCaps { peaks = zeroBars }
             updateAnimationTimerState()
         }
     }

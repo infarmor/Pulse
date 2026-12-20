@@ -83,13 +83,18 @@ enum DemoMode {
     }
 
     /// Smooth, music-like bar heights. Fixed when `--demo-still` is set.
-    static func bars(at time: TimeInterval) -> [Double] {
+    static func bars(at time: TimeInterval, count: Int = 6) -> [Double] {
         let t = isStill ? 1.35 : time
         let base: [Double] = [0.42, 0.78, 0.96, 0.70, 0.55, 0.30]
-        return (0..<base.count).map { i in
-            let d = Double(i)
+        return (0..<count).map { i in
+            // Stretch the 6-value shape across however many bars are shown.
+            let pos = count > 1 ? Double(i) / Double(count - 1) * Double(base.count - 1) : 0
+            let lower = Int(pos.rounded(.down))
+            let upper = min(base.count - 1, lower + 1)
+            let shape = base[lower] + (base[upper] - base[lower]) * (pos - Double(lower))
+            let d = Double(i) * 6.0 / Double(max(count, 1))
             let wobble = 0.22 * sin(t * (2.3 + d * 0.6) + d) + 0.10 * sin(t * 5.1 + d * 1.7)
-            return min(1, max(0.08, base[i] + wobble))
+            return min(1, max(0.08, shape + wobble))
         }
     }
 

@@ -98,6 +98,58 @@ public enum EqualizerStyle: String, CaseIterable, Codable, Sendable, Identifiabl
     }
 }
 
+/// Shape of the individual equalizer bars.
+public enum BarShape: String, CaseIterable, Codable, Sendable, Identifiable {
+    case rounded
+    case square
+    case line
+
+    public var id: String { rawValue }
+
+    public var localizedName: String {
+        switch self {
+        case .rounded: return "Круглые"
+        case .square: return "Квадратные"
+        case .line: return "Линии"
+        }
+    }
+}
+
+/// How quickly the bars react and fall back.
+public enum MotionStyle: String, CaseIterable, Codable, Sendable, Identifiable {
+    case smooth
+    case balanced
+    case snappy
+
+    public var id: String { rawValue }
+
+    public var localizedName: String {
+        switch self {
+        case .smooth: return "Плавное"
+        case .balanced: return "Баланс"
+        case .snappy: return "Резкое"
+        }
+    }
+
+    /// Time constant (seconds) for bars rising.
+    public var attackTime: Double {
+        switch self {
+        case .smooth: return 0.050
+        case .balanced: return 0.030
+        case .snappy: return 0.016
+        }
+    }
+
+    /// Time constant (seconds) for bars falling.
+    public var decayTime: Double {
+        switch self {
+        case .smooth: return 0.240
+        case .balanced: return 0.145
+        case .snappy: return 0.085
+        }
+    }
+}
+
 /// Size preset of the menu bar capsule.
 public enum PillSize: String, CaseIterable, Codable, Sendable, Identifiable {
     case compact
@@ -181,6 +233,25 @@ public struct PillMetrics: Sendable, Equatable {
     public var artworkInset: Double { (height - artwork) / 2 }
 }
 
+extension PillMetrics {
+    /// Drawn width of one bar for the given settings (thickness and shape applied).
+    public func effectiveBarWidth(for settings: VisualizerSettings) -> Double {
+        let shapeFactor = settings.barShape == .line ? 0.5 : 1.0
+        return max(1.2, barWidth * settings.barThickness * shapeFactor)
+    }
+
+    /// Total width of all bars including gaps.
+    public func barsWidth(for settings: VisualizerSettings) -> Double {
+        let n = Double(settings.barCount)
+        return n * effectiveBarWidth(for: settings) + (n - 1) * barSpacing
+    }
+
+    /// How much wider (or narrower) the bars are than the 6 default bars the layout was tuned for.
+    public func barsExtraWidth(for settings: VisualizerSettings) -> Double {
+        barsWidth(for: settings) - (6 * barWidth + 5 * barSpacing)
+    }
+}
+
 /// Health state of the CoreAudio process tap stream.
 public enum AudioTapStatus: Equatable, Sendable {
     case idle
@@ -221,6 +292,21 @@ public struct VisualizerSettings: Codable, Equatable, Sendable {
     public var tintTitleWithArtwork: Bool
 
     public static let titleWidthRange: ClosedRange<Double> = 60...240
+    public static let barThicknessRange: ClosedRange<Double> = 0.6...1.6
+    public static let barCountOptions = [6, 8, 10, 12]
+
+    /// Number of equalizer bars.
+    public var barCount: Int
+    public var barShape: BarShape
+    /// Multiplier for the bar width (1 = the size preset's default).
+    public var barThickness: Double
+    /// Fade bars from the edges to a lighter core.
+    public var gradientBars: Bool
+    /// Soft glow behind the bars while playing.
+    public var glowBars: Bool
+    /// Little falling markers above the bars, like a hardware spectrum analyzer.
+    public var showPeakCaps: Bool
+    public var motion: MotionStyle
 
     public init(
         equalizerStyle: EqualizerStyle = .island,
@@ -234,7 +320,14 @@ public struct VisualizerSettings: Codable, Equatable, Sendable {
         titleDisplay: TitleDisplay = .off,
         titleMaxWidth: Double = 100,
         titleScrolls: Bool = true,
-        tintTitleWithArtwork: Bool = false
+        tintTitleWithArtwork: Bool = false,
+        barCount: Int = 6,
+        barShape: BarShape = .rounded,
+        barThickness: Double = 1.0,
+        gradientBars: Bool = false,
+        glowBars: Bool = false,
+        showPeakCaps: Bool = false,
+        motion: MotionStyle = .balanced
     ) {
         self.equalizerStyle = equalizerStyle
         self.onlyWhenMusicPlaying = onlyWhenMusicPlaying
@@ -248,12 +341,20 @@ public struct VisualizerSettings: Codable, Equatable, Sendable {
         self.titleMaxWidth = min(Self.titleWidthRange.upperBound, max(Self.titleWidthRange.lowerBound, titleMaxWidth))
         self.titleScrolls = titleScrolls
         self.tintTitleWithArtwork = tintTitleWithArtwork
+        self.barCount = min(16, max(4, barCount))
+        self.barShape = barShape
+        self.barThickness = min(Self.barThicknessRange.upperBound, max(Self.barThicknessRange.lowerBound, barThickness))
+        self.gradientBars = gradientBars
+        self.glowBars = glowBars
+        self.showPeakCaps = showPeakCaps
+        self.motion = motion
     }
 
     private enum CodingKeys: String, CodingKey {
         case equalizerStyle, onlyWhenMusicPlaying, hidePillWhenStopped, sensitivity, pillSize
         case tintBarsWithArtwork, pillBackground, tintGlassWithArtwork
         case titleDisplay, titleMaxWidth, titleScrolls, tintTitleWithArtwork
+        case barCount, barShape, barThickness, gradientBars, glowBars, showPeakCaps, motion
     }
 
     /// Tolerates settings saved by older versions (missing keys fall back to defaults).
@@ -276,7 +377,14 @@ public struct VisualizerSettings: Codable, Equatable, Sendable {
             titleMaxWidth: (try? c.decodeIfPresent(Double.self, forKey: .titleMaxWidth)) ?? defaults.titleMaxWidth,
             titleScrolls: (try? c.decodeIfPresent(Bool.self, forKey: .titleScrolls)) ?? defaults.titleScrolls,
             tintTitleWithArtwork: (try? c.decodeIfPresent(Bool.self, forKey: .tintTitleWithArtwork))
-                ?? defaults.tintTitleWithArtwork
+                ?? defaults.tintTitleWithArtwork,
+            barCount: (try? c.decodeIfPresent(Int.self, forKey: .barCount)) ?? defaults.barCount,
+            barShape: (try? c.decodeIfPresent(BarShape.self, forKey: .barShape)) ?? defaults.barShape,
+            barThickness: (try? c.decodeIfPresent(Double.self, forKey: .barThickness)) ?? defaults.barThickness,
+            gradientBars: (try? c.decodeIfPresent(Bool.self, forKey: .gradientBars)) ?? defaults.gradientBars,
+            glowBars: (try? c.decodeIfPresent(Bool.self, forKey: .glowBars)) ?? defaults.glowBars,
+            showPeakCaps: (try? c.decodeIfPresent(Bool.self, forKey: .showPeakCaps)) ?? defaults.showPeakCaps,
+            motion: (try? c.decodeIfPresent(MotionStyle.self, forKey: .motion)) ?? defaults.motion
         )
     }
 }

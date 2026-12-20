@@ -28,7 +28,15 @@ final class VisualizerController {
     var menuBarHeight: Double = 24
 
     var onPillVisibilityShouldUpdate: ((Bool) -> Void)?
-    var onPillSizeChange: ((PillSize) -> Void)?
+    /// Called with the new status item length whenever the capsule's width changes.
+    var onPillLayoutChange: ((Double) -> Void)?
+    /// Text currently shown in the capsule (empty = no title section) and its layout.
+    private(set) var titleText = ""
+    /// Width reserved for the title: the text's own width, capped at the user's maximum.
+    private(set) var titleWidth: Double = 0
+    /// Natural (unclamped) width of the title text; larger than `titleWidth` means it overflows.
+    private(set) var titleNaturalWidth: Double = 0
+    private var titleMeasureKey = ""
 
     private let settingsStore = DemoMode.isEnabled
         ? SettingsStore(defaults: UserDefaults(suiteName: "dev.pulsebar.demo") ?? .standard)
@@ -91,6 +99,46 @@ final class VisualizerController {
         return .primary
     }
 
+    /// Color of the capsule title: artwork tint when enabled and available, except on a
+    /// cover-tinted background where same-hue text would be unreadable.
+    var titleColor: Color {
+        if settings.tintTitleWithArtwork, !settings.tintGlassWithArtwork, let artworkAccent {
+            return artworkAccent
+        }
+        return .primary
+    }
+
+    /// Extra capsule width taken by the title (including the gap before the bars).
+    var titleExtraWidth: Double {
+        titleWidth > 0 ? titleWidth + settings.pillSize.metrics.contentSpacing : 0
+    }
+
+    /// Length of the menu bar status item for the current size and title.
+    var statusItemWidth: Double {
+        settings.pillSize.metrics.statusItemWidth + titleExtraWidth
+    }
+
+    /// Recomputes the title text/width and tells the status item when its length changes.
+    func refreshPillLayout() {
+        let metrics = settings.pillSize.metrics
+        let text = track.capsuleText(for: settings.titleDisplay)
+        let key = "\(text)|\(metrics.titleFontSize)|\(settings.titleMaxWidth)"
+        guard key != titleMeasureKey else { return }
+        titleMeasureKey = key
+
+        titleText = text
+        if text.isEmpty {
+            titleNaturalWidth = 0
+            titleWidth = 0
+        } else {
+            let font = NSFont.systemFont(ofSize: metrics.titleFontSize, weight: .medium)
+            // A little slack so SwiftUI never truncates text that should just fit.
+            titleNaturalWidth = ceil(NSAttributedString(string: text, attributes: [.font: font]).size().width) + 2
+            titleWidth = min(settings.titleMaxWidth, titleNaturalWidth)
+        }
+        onPillLayoutChange?(statusItemWidth)
+    }
+
     /// Capsule background tint: artwork color when enabled and available.
     var capsuleTint: Color? {
         settings.tintGlassWithArtwork ? artworkAccent : nil
@@ -116,12 +164,14 @@ final class VisualizerController {
             let cover = DemoMode.artwork()
             artwork = cover
             artworkAccent = Self.barTint(from: cover)
+            refreshPillLayout()
             updateAnimationTimerState()
             onPillVisibilityShouldUpdate?(shouldShowPill)
             return
         }
         musicBridge.start()
         audioEngine?.start()
+        refreshPillLayout()
         updateAnimationTimerState()
         onPillVisibilityShouldUpdate?(shouldShowPill)
     }
@@ -244,7 +294,31 @@ final class VisualizerController {
     func updatePillSize(_ size: PillSize) {
         settings.pillSize = size
         persistSettings()
-        onPillSizeChange?(size)
+        refreshPillLayout()
+        onPillLayoutChange?(statusItemWidth)
+    }
+
+    func updateTitleDisplay(_ value: TitleDisplay) {
+        settings.titleDisplay = value
+        persistSettings()
+        refreshPillLayout()
+    }
+
+    func updateTitleMaxWidth(_ value: Double) {
+        settings.titleMaxWidth = min(VisualizerSettings.titleWidthRange.upperBound,
+                                     max(VisualizerSettings.titleWidthRange.lowerBound, value))
+        persistSettings()
+        refreshPillLayout()
+    }
+
+    func updateTitleScrolls(_ value: Bool) {
+        settings.titleScrolls = value
+        persistSettings()
+    }
+
+    func updateTintTitleWithArtwork(_ value: Bool) {
+        settings.tintTitleWithArtwork = value
+        persistSettings()
     }
 
     func updatePillBackground(_ style: PillBackground) {
@@ -316,6 +390,7 @@ final class VisualizerController {
             artworkAccent = newArtwork.flatMap(Self.barTint(from:))
         }
         automationPermissionDenied = permissionDenied
+        refreshPillLayout()
 
         syncAudioIOState()
         updateAnimationTimerState()

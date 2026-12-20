@@ -175,6 +175,28 @@ struct PulseBarCoreTests {
         #expect(decoded.onlyWhenMusicPlaying == false)
         #expect(decoded.pillSize == .regular)
         #expect(decoded.tintBarsWithArtwork == true)
+        #expect(decoded.titleDisplay == .off)
+        #expect(decoded.titleMaxWidth == 120)
+    }
+
+    @Test("Title settings round-trip and clamp the width")
+    func titleSettings() {
+        let settings = VisualizerSettings(
+            titleDisplay: .artistAndTitle, titleMaxWidth: 999, titleScrolls: false, tintTitleWithArtwork: true
+        )
+        #expect(settings.titleMaxWidth == VisualizerSettings.titleWidthRange.upperBound)
+        let data = try! JSONEncoder().encode(settings)
+        #expect(try! JSONDecoder().decode(VisualizerSettings.self, from: data) == settings)
+    }
+
+    @Test("Capsule text follows the display mode")
+    func capsuleText() {
+        let playing = TrackInfo(title: "Song", artist: "Band", state: .playing)
+        #expect(playing.capsuleText(for: .off) == "")
+        #expect(playing.capsuleText(for: .title) == "Song")
+        #expect(playing.capsuleText(for: .artistAndTitle) == "Band – Song")
+        #expect(TrackInfo(title: "Song", state: .playing).capsuleText(for: .artistAndTitle) == "Song")
+        #expect(TrackInfo(title: "Song", state: .stopped).capsuleText(for: .title) == "")
     }
 
     @Test("ArtworkPalette picks the dominant vivid hue and ignores grayscale covers")

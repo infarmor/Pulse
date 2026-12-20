@@ -121,21 +121,21 @@ public enum PillSize: String, CaseIterable, Codable, Sendable, Identifiable {
                 statusItemWidth: 66, width: 64, height: 24, artwork: 18,
                 contentSpacing: 7, trailingPadding: 9,
                 barWidth: 2.6, barSpacing: 2.0, barMinHeight: 3, barMaxHeight: 13,
-                titleFontSize: 11
+                titleFontSize: 10
             )
         case .regular:
             return PillMetrics(
                 statusItemWidth: 78, width: 76, height: 28, artwork: 22,
                 contentSpacing: 8, trailingPadding: 11,
                 barWidth: 3.0, barSpacing: 2.4, barMinHeight: 3.5, barMaxHeight: 16,
-                titleFontSize: 12
+                titleFontSize: 11
             )
         case .large:
             return PillMetrics(
                 statusItemWidth: 92, width: 90, height: 32, artwork: 26,
                 contentSpacing: 9, trailingPadding: 13,
                 barWidth: 3.6, barSpacing: 2.8, barMinHeight: 4, barMaxHeight: 19,
-                titleFontSize: 13
+                titleFontSize: 12
             )
         }
     }
@@ -229,7 +229,7 @@ public struct VisualizerSettings: Codable, Equatable, Sendable {
         pillBackground: PillBackground = .glass,
         tintGlassWithArtwork: Bool = false,
         titleDisplay: TitleDisplay = .off,
-        titleMaxWidth: Double = 120,
+        titleMaxWidth: Double = 100,
         titleScrolls: Bool = true,
         tintTitleWithArtwork: Bool = false
     ) {

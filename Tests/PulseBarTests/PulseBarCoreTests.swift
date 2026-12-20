@@ -176,7 +176,7 @@ struct PulseBarCoreTests {
         #expect(decoded.pillSize == .regular)
         #expect(decoded.tintBarsWithArtwork == true)
         #expect(decoded.titleDisplay == .off)
-        #expect(decoded.titleMaxWidth == 120)
+        #expect(decoded.titleMaxWidth == 100)
     }
 
     @Test("Title settings round-trip and clamp the width")

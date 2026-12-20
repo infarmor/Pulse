@@ -74,6 +74,11 @@ struct CapsuleBackground: ViewModifier {
 
     func body(content: Content) -> some View {
         switch style {
+        case .transparent:
+            // Only a faint plate while the menu is open, so the item still reads as "pressed".
+            content.background(
+                Capsule(style: .continuous).fill(Color.white.opacity(highlighted ? 0.10 : 0))
+            )
         case .solid:
             solidBody(content)
         case .glass, .clearGlass:

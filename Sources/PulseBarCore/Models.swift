@@ -146,6 +146,8 @@ public enum PillBackground: String, CaseIterable, Codable, Sendable, Identifiabl
     case glass
     case clearGlass
     case solid
+    /// No capsule at all: just the artwork, title and bars on the bare menu bar.
+    case transparent
 
     public var id: String { rawValue }
 
@@ -154,6 +156,7 @@ public enum PillBackground: String, CaseIterable, Codable, Sendable, Identifiabl
         case .glass: return "Стекло"
         case .clearGlass: return "Прозрачное"
         case .solid: return "Тёмное"
+        case .transparent: return "Без фона"
         }
     }
 }

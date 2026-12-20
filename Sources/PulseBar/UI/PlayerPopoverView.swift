@@ -330,7 +330,7 @@ struct PlayerPopoverView: View {
                     .fixedSize()
                 }
                 rowDivider
-                row("Полосы") {
+                row("Порядок") {
                     Picker("", selection: binding(\.equalizerStyle, controller.updateEqualizerStyle)) {
                         ForEach(EqualizerStyle.allCases) { Text($0.localizedName).tag($0) }
                     }
@@ -338,12 +338,36 @@ struct PlayerPopoverView: View {
                     .frame(width: 132)
                 }
                 rowDivider
-                toggleRow("Полосы в цвет обложки", \.tintBarsWithArtwork, controller.updateTintBarsWithArtwork)
-                rowDivider
                 toggleRow("Фон в цвет обложки", \.tintGlassWithArtwork, controller.updateTintGlassWithArtwork)
             }
 
+            settingsGroup("Вид") {
+                toggleRow("Обложка", \.showArtwork, controller.updateShowArtwork)
+                if controller.settings.showArtwork {
+                    rowDivider
+                    row("Форма обложки") {
+                        Picker("", selection: binding(\.artworkShape, controller.updateArtworkShape)) {
+                            ForEach(ArtworkShape.allCases) { Text($0.localizedName).tag($0) }
+                        }
+                        .pickerStyle(.menu)
+                        .fixedSize()
+                    }
+                    rowDivider
+                    toggleRow("Обложка справа", \.artworkOnRight, controller.updateArtworkOnRight)
+                }
+                rowDivider
+                toggleRow("Эквалайзер", \.showBars, controller.updateShowBars)
+            }
+
             settingsGroup("Эквалайзер") {
+                row("Стиль") {
+                    Picker("", selection: binding(\.visualStyle, controller.updateVisualStyle)) {
+                        ForEach(VisualStyle.allCases) { Text($0.localizedName).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                }
+                rowDivider
                 row("Количество") {
                     Picker("", selection: binding(\.barCount, controller.updateBarCount)) {
                         ForEach(VisualizerSettings.barCountOptions, id: \.self) { Text("\($0)").tag($0) }
@@ -351,30 +375,38 @@ struct PlayerPopoverView: View {
                     .pickerStyle(.menu)
                     .fixedSize()
                 }
-                rowDivider
-                row("Форма") {
-                    Picker("", selection: binding(\.barShape, controller.updateBarShape)) {
-                        ForEach(BarShape.allCases) { Text($0.localizedName).tag($0) }
+                if controller.settings.visualStyle == .bars {
+                    rowDivider
+                    row("Форма") {
+                        Picker("", selection: binding(\.barShape, controller.updateBarShape)) {
+                            ForEach(BarShape.allCases) { Text($0.localizedName).tag($0) }
+                        }
+                        .pickerStyle(.menu)
+                        .fixedSize()
                     }
-                    .pickerStyle(.menu)
-                    .fixedSize()
                 }
-                rowDivider
-                row("Толщина") {
-                    Slider(
-                        value: binding(\.barThickness, controller.updateBarThickness),
-                        in: VisualizerSettings.barThicknessRange,
-                        step: 0.1
-                    )
-                    .controlSize(.mini)
-                    .frame(width: 100)
+                if controller.settings.visualStyle != .wave {
+                    rowDivider
+                    row("Толщина") {
+                        Slider(
+                            value: binding(\.barThickness, controller.updateBarThickness),
+                            in: VisualizerSettings.barThicknessRange,
+                            step: 0.1
+                        )
+                        .controlSize(.mini)
+                        .frame(width: 100)
+                    }
                 }
-                rowDivider
-                toggleRow("Градиент", \.gradientBars, controller.updateGradientBars)
+                if controller.settings.visualStyle == .bars {
+                    rowDivider
+                    toggleRow("Градиент", \.gradientBars, controller.updateGradientBars)
+                }
                 rowDivider
                 toggleRow("Свечение", \.glowBars, controller.updateGlowBars)
-                rowDivider
-                toggleRow("Пики", \.showPeakCaps, controller.updateShowPeakCaps)
+                if controller.settings.visualStyle != .wave {
+                    rowDivider
+                    toggleRow("Пики", \.showPeakCaps, controller.updateShowPeakCaps)
+                }
                 rowDivider
                 row("Движение") {
                     Picker("", selection: binding(\.motion, controller.updateMotion)) {
@@ -382,6 +414,32 @@ struct PlayerPopoverView: View {
                     }
                     .pickerStyle(.menu)
                     .fixedSize()
+                }
+            }
+
+            settingsGroup("Цвет") {
+                row("Цвет") {
+                    Picker("", selection: binding(\.barColorMode, controller.updateBarColorMode)) {
+                        ForEach(BarColorMode.allCases) { Text($0.localizedName).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                }
+                if controller.settings.barColorMode == .auto {
+                    rowDivider
+                    toggleRow("В цвет обложки", \.tintBarsWithArtwork, controller.updateTintBarsWithArtwork)
+                }
+                if controller.settings.barColorMode == .custom || controller.settings.barColorMode == .duo {
+                    rowDivider
+                    swatchRow(
+                        controller.settings.barColorMode == .duo ? "Цвет 1" : "Оттенок",
+                        selected: controller.settings.barColorHex,
+                        onSelect: controller.updateBarColorHex
+                    )
+                }
+                if controller.settings.barColorMode == .duo {
+                    rowDivider
+                    swatchRow("Цвет 2", selected: controller.settings.barColor2Hex, onSelect: controller.updateBarColor2Hex)
                 }
             }
 
@@ -434,6 +492,16 @@ struct PlayerPopoverView: View {
             }
 
             settingsGroup("Система") {
+                row("Частота кадров") {
+                    Picker("", selection: binding(\.frameRate, controller.updateFrameRate)) {
+                        ForEach(VisualizerSettings.frameRateOptions, id: \.self) {
+                            Text($0 == 20 ? "20 · экономия" : "\($0)").tag($0)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                }
+                rowDivider
                 toggleRow("Скрывать без музыки", \.hidePillWhenStopped, controller.updateHidePillWhenStopped)
                 rowDivider
                 row("Запускать при входе") {
@@ -476,6 +544,32 @@ struct PlayerPopoverView: View {
                 .labelsHidden()
         }
         .frame(minHeight: 32)
+    }
+
+    /// Row of preset color dots (a color panel would close the transient menu).
+    private func swatchRow(_ title: String, selected: String, onSelect: @escaping @MainActor (String) -> Void) -> some View {
+        row(title) {
+            HStack(spacing: 5) {
+                ForEach(BarPalette.swatches, id: \.self) { hex in
+                    Button {
+                        onSelect(hex)
+                    } label: {
+                        Circle()
+                            .fill(Color(hex: hex))
+                            .frame(width: 14, height: 14)
+                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 0.5))
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Color.primary, lineWidth: 1.5)
+                                    .padding(-2.5)
+                                    .opacity(hex.caseInsensitiveCompare(selected) == .orderedSame ? 1 : 0)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(hex)
+                }
+            }
+        }
     }
 
     private func toggleRow(

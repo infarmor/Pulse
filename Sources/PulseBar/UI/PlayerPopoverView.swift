@@ -343,6 +343,38 @@ struct PlayerPopoverView: View {
                 toggleRow("Фон в цвет обложки", \.tintGlassWithArtwork, controller.updateTintGlassWithArtwork)
             }
 
+            settingsGroup("Название") {
+                row("В капсуле") {
+                    Picker("", selection: binding(\.titleDisplay, controller.updateTitleDisplay)) {
+                        ForEach(TitleDisplay.allCases) { Text($0.localizedName).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                }
+                if controller.settings.titleDisplay != .off {
+                    rowDivider
+                    row("Макс. ширина") {
+                        HStack(spacing: 6) {
+                            Slider(
+                                value: binding(\.titleMaxWidth, controller.updateTitleMaxWidth),
+                                in: VisualizerSettings.titleWidthRange,
+                                step: 10
+                            )
+                            .controlSize(.mini)
+                            .frame(width: 84)
+                            Text("\(Int(controller.settings.titleMaxWidth))")
+                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24, alignment: .trailing)
+                        }
+                    }
+                    rowDivider
+                    toggleRow("Бегущая строка", \.titleScrolls, controller.updateTitleScrolls)
+                    rowDivider
+                    toggleRow("В цвет обложки", \.tintTitleWithArtwork, controller.updateTintTitleWithArtwork)
+                }
+            }
+
             settingsGroup("Звук") {
                 row("Чувствительность") {
                     HStack(spacing: 6) {

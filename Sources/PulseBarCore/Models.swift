@@ -53,6 +53,34 @@ public struct TrackInfo: Sendable, Equatable {
     }
 }
 
+/// What (if anything) the menu bar capsule shows next to the artwork.
+public enum TitleDisplay: String, CaseIterable, Codable, Sendable, Identifiable {
+    case off
+    case title
+    case artistAndTitle
+
+    public var id: String { rawValue }
+
+    public var localizedName: String {
+        switch self {
+        case .off: return "Выкл"
+        case .title: return "Название"
+        case .artistAndTitle: return "Исполнитель – Название"
+        }
+    }
+}
+
+extension TrackInfo {
+    /// Text shown in the capsule for the given display mode; empty when nothing should be shown.
+    public func capsuleText(for display: TitleDisplay) -> String {
+        guard display != .off, hasTrackMetadata else { return "" }
+        if display == .artistAndTitle, !artist.isEmpty {
+            return "\(artist) – \(title)"
+        }
+        return title
+    }
+}
+
 /// Visual arrangement of the 6 frequency bars inside the pill.
 public enum EqualizerStyle: String, CaseIterable, Codable, Sendable, Identifiable {
     case island
@@ -92,19 +120,22 @@ public enum PillSize: String, CaseIterable, Codable, Sendable, Identifiable {
             return PillMetrics(
                 statusItemWidth: 66, width: 64, height: 24, artwork: 18,
                 contentSpacing: 7, trailingPadding: 9,
-                barWidth: 2.6, barSpacing: 2.0, barMinHeight: 3, barMaxHeight: 13
+                barWidth: 2.6, barSpacing: 2.0, barMinHeight: 3, barMaxHeight: 13,
+                titleFontSize: 10
             )
         case .regular:
             return PillMetrics(
                 statusItemWidth: 78, width: 76, height: 28, artwork: 22,
                 contentSpacing: 8, trailingPadding: 11,
-                barWidth: 3.0, barSpacing: 2.4, barMinHeight: 3.5, barMaxHeight: 16
+                barWidth: 3.0, barSpacing: 2.4, barMinHeight: 3.5, barMaxHeight: 16,
+                titleFontSize: 11
             )
         case .large:
             return PillMetrics(
                 statusItemWidth: 92, width: 90, height: 32, artwork: 26,
                 contentSpacing: 9, trailingPadding: 13,
-                barWidth: 3.6, barSpacing: 2.8, barMinHeight: 4, barMaxHeight: 19
+                barWidth: 3.6, barSpacing: 2.8, barMinHeight: 4, barMaxHeight: 19,
+                titleFontSize: 12
             )
         }
     }
@@ -115,6 +146,8 @@ public enum PillBackground: String, CaseIterable, Codable, Sendable, Identifiabl
     case glass
     case clearGlass
     case solid
+    /// No capsule at all: just the artwork, title and bars on the bare menu bar.
+    case transparent
 
     public var id: String { rawValue }
 
@@ -123,6 +156,7 @@ public enum PillBackground: String, CaseIterable, Codable, Sendable, Identifiabl
         case .glass: return "Стекло"
         case .clearGlass: return "Прозрачное"
         case .solid: return "Тёмное"
+        case .transparent: return "Без фона"
         }
     }
 }
@@ -140,6 +174,8 @@ public struct PillMetrics: Sendable, Equatable {
     public let barSpacing: Double
     public let barMinHeight: Double
     public let barMaxHeight: Double
+    /// Font size of the track title shown beside the artwork.
+    public let titleFontSize: Double
 
     /// Equal inset on top, bottom, and leading edge so the round artwork is concentric with the capsule.
     public var artworkInset: Double { (height - artwork) / 2 }
@@ -175,6 +211,16 @@ public struct VisualizerSettings: Codable, Equatable, Sendable {
     public var pillBackground: PillBackground
     /// Tint the capsule background with the artwork color.
     public var tintGlassWithArtwork: Bool
+    /// Show the track name (optionally with the artist) between the artwork and the bars.
+    public var titleDisplay: TitleDisplay
+    /// Maximum width (pt) of the title; longer text scrolls or is truncated.
+    public var titleMaxWidth: Double
+    /// Scroll titles that don't fit instead of truncating them.
+    public var titleScrolls: Bool
+    /// Color the title with the artwork's dominant color.
+    public var tintTitleWithArtwork: Bool
+
+    public static let titleWidthRange: ClosedRange<Double> = 60...240
 
     public init(
         equalizerStyle: EqualizerStyle = .island,
@@ -184,7 +230,11 @@ public struct VisualizerSettings: Codable, Equatable, Sendable {
         pillSize: PillSize = .regular,
         tintBarsWithArtwork: Bool = true,
         pillBackground: PillBackground = .glass,
-        tintGlassWithArtwork: Bool = false
+        tintGlassWithArtwork: Bool = false,
+        titleDisplay: TitleDisplay = .off,
+        titleMaxWidth: Double = 100,
+        titleScrolls: Bool = true,
+        tintTitleWithArtwork: Bool = false
     ) {
         self.equalizerStyle = equalizerStyle
         self.onlyWhenMusicPlaying = onlyWhenMusicPlaying
@@ -194,11 +244,16 @@ public struct VisualizerSettings: Codable, Equatable, Sendable {
         self.tintBarsWithArtwork = tintBarsWithArtwork
         self.pillBackground = pillBackground
         self.tintGlassWithArtwork = tintGlassWithArtwork
+        self.titleDisplay = titleDisplay
+        self.titleMaxWidth = min(Self.titleWidthRange.upperBound, max(Self.titleWidthRange.lowerBound, titleMaxWidth))
+        self.titleScrolls = titleScrolls
+        self.tintTitleWithArtwork = tintTitleWithArtwork
     }
 
     private enum CodingKeys: String, CodingKey {
         case equalizerStyle, onlyWhenMusicPlaying, hidePillWhenStopped, sensitivity, pillSize
         case tintBarsWithArtwork, pillBackground, tintGlassWithArtwork
+        case titleDisplay, titleMaxWidth, titleScrolls, tintTitleWithArtwork
     }
 
     /// Tolerates settings saved by older versions (missing keys fall back to defaults).
@@ -216,7 +271,12 @@ public struct VisualizerSettings: Codable, Equatable, Sendable {
             pillBackground: (try? c.decodeIfPresent(PillBackground.self, forKey: .pillBackground))
                 ?? defaults.pillBackground,
             tintGlassWithArtwork: (try? c.decodeIfPresent(Bool.self, forKey: .tintGlassWithArtwork))
-                ?? defaults.tintGlassWithArtwork
+                ?? defaults.tintGlassWithArtwork,
+            titleDisplay: (try? c.decodeIfPresent(TitleDisplay.self, forKey: .titleDisplay)) ?? defaults.titleDisplay,
+            titleMaxWidth: (try? c.decodeIfPresent(Double.self, forKey: .titleMaxWidth)) ?? defaults.titleMaxWidth,
+            titleScrolls: (try? c.decodeIfPresent(Bool.self, forKey: .titleScrolls)) ?? defaults.titleScrolls,
+            tintTitleWithArtwork: (try? c.decodeIfPresent(Bool.self, forKey: .tintTitleWithArtwork))
+                ?? defaults.tintTitleWithArtwork
         )
     }
 }

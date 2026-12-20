@@ -49,8 +49,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             // Never hide the item out from under an open menu.
             self.statusItem?.isVisible = visible || self.popover?.isShown == true
         }
-        controller.onPillSizeChange = { [weak self] size in
-            self?.statusItem?.length = size.metrics.statusItemWidth
+        controller.onPillLayoutChange = { [weak self] width in
+            self?.statusItem?.length = width
         }
 
         controller.start()
@@ -107,7 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     // MARK: - Status Bar Setup
 
     private func setupStatusItem() {
-        let item = NSStatusBar.system.statusItem(withLength: controller.settings.pillSize.metrics.statusItemWidth)
+        let item = NSStatusBar.system.statusItem(withLength: controller.statusItemWidth)
         if let button = item.button {
             button.title = ""
             button.image = nil
@@ -230,6 +230,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         let menu = NSMenu()
+        if controller.track.hasTrackMetadata {
+            let header = controller.track.capsuleText(for: .artistAndTitle)
+            let item = NSMenuItem(title: header, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+            menu.addItem(.separator())
+        }
         let playTitle = controller.track.state == .playing ? "Пауза" : "Воспроизвести"
         menu.addItem(withTitle: playTitle, action: #selector(menuTogglePlayPause), keyEquivalent: "")
         menu.addItem(withTitle: "Следующий трек", action: #selector(menuNextTrack), keyEquivalent: "")

@@ -74,6 +74,11 @@ struct CapsuleBackground: ViewModifier {
 
     func body(content: Content) -> some View {
         switch style {
+        case .transparent:
+            // Only a faint plate while the menu is open, so the item still reads as "pressed".
+            content.background(
+                Capsule(style: .continuous).fill(Color.white.opacity(highlighted ? 0.10 : 0))
+            )
         case .solid:
             solidBody(content)
         case .glass, .clearGlass:
@@ -144,13 +149,25 @@ struct StatusBarPillView: View {
                 .scaleEffect(fit)
                 .frame(width: geo.size.width, height: geo.size.height)
         }
-        .frame(width: m.statusItemWidth)
+        .frame(width: controller.statusItemWidth)
         .contentShape(Rectangle())
     }
 
     private func pill(_ m: PillMetrics) -> some View {
         HStack(spacing: m.contentSpacing) {
             artworkThumbnail(m)
+            if controller.titleWidth > 0 {
+                MarqueeText(
+                    text: controller.titleText,
+                    fontSize: m.titleFontSize,
+                    width: controller.titleWidth,
+                    textWidth: controller.titleNaturalWidth,
+                    scrolls: controller.settings.titleScrolls,
+                    isAnimating: controller.track.state == .playing,
+                    color: controller.titleColor
+                )
+                .transition(.opacity)
+            }
             EqualizerBarsView(
                 levels: controller.bars,
                 isPlaying: controller.isActivelyVisualizing && controller.bars.contains(where: { $0 > 0.004 })
@@ -167,13 +184,14 @@ struct StatusBarPillView: View {
         }
         .padding(.leading, m.artworkInset)
         .padding(.trailing, m.trailingPadding)
-        .frame(width: m.width, height: m.height)
+        .frame(width: m.width + controller.titleExtraWidth, height: m.height)
         .capsuleBackground(
             controller.settings.pillBackground,
             tint: controller.capsuleTint,
             highlighted: controller.isPopoverOpen
         )
         .animation(.easeInOut(duration: 0.4), value: controller.capsuleTint)
+        .animation(.easeInOut(duration: 0.25), value: controller.titleText)
     }
 
     @ViewBuilder
@@ -197,5 +215,99 @@ struct StatusBarPillView: View {
         .frame(width: m.artwork, height: m.artwork)
         .clipShape(Circle())
         .animation(.easeInOut(duration: 0.2), value: controller.track.trackKey)
+    }
+}
+
+
+/// One-line track title for the capsule. Text that doesn't fit scrolls (or is truncated), with a
+/// short pause at the start of every pass.
+struct MarqueeText: View {
+    let text: String
+    let fontSize: Double
+    /// Visible width of the title area.
+    let width: Double
+    /// Natural width of `text`; when larger than `width` the text overflows.
+    let textWidth: Double
+    let scrolls: Bool
+    let isAnimating: Bool
+    var color: Color = .primary
+
+    @State private var offset: CGFloat = 0
+
+    private static let gap: CGFloat = 28
+    private static let pointsPerSecond: Double = 28
+    private static let startPause: Double = 1.6
+
+    private var overflows: Bool { textWidth > width + 0.5 }
+    private var font: Font { .system(size: fontSize, weight: .medium) }
+
+    private struct ScrollKey: Equatable {
+        var text: String
+        var width: Double
+        var active: Bool
+    }
+
+    var body: some View {
+        Group {
+            if overflows && scrolls {
+                HStack(spacing: Self.gap) {
+                    label
+                    label
+                }
+                .fixedSize()
+                .offset(x: offset)
+                .frame(width: width, alignment: .leading)
+                .clipped()
+                .mask(edgeFade)
+                .task(id: ScrollKey(text: text, width: width, active: isAnimating)) {
+                    await scroll()
+                }
+            } else {
+                label
+                    .truncationMode(.tail)
+                    .frame(width: width, alignment: .leading)
+            }
+        }
+        .foregroundStyle(color.opacity(0.92))
+        .animation(.easeInOut(duration: 0.4), value: color)
+        .accessibilityLabel(text)
+    }
+
+    private var label: some View {
+        Text(text)
+            .font(font)
+            .lineLimit(1)
+    }
+
+    /// Soft fade on both ends so scrolling text doesn't get cut off hard.
+    private var edgeFade: some View {
+        let fade = min(0.2, 10 / max(width, 1))
+        return LinearGradient(
+            stops: [
+                .init(color: .clear, location: 0),
+                .init(color: .black, location: fade),
+                .init(color: .black, location: 1 - fade),
+                .init(color: .clear, location: 1)
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+    }
+
+    @MainActor
+    private func scroll() async {
+        withTransaction(Transaction(animation: nil)) { offset = 0 }
+        guard isAnimating else { return }
+        let distance = textWidth + Self.gap
+        let duration = distance / Self.pointsPerSecond
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(Self.startPause))
+            if Task.isCancelled { break }
+            withAnimation(.linear(duration: duration)) { offset = -distance }
+            try? await Task.sleep(for: .seconds(duration))
+            if Task.isCancelled { break }
+            withTransaction(Transaction(animation: nil)) { offset = 0 }
+        }
+        withTransaction(Transaction(animation: nil)) { offset = 0 }
     }
 }

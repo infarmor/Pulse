@@ -1,9 +1,12 @@
 import Accelerate
 import Foundation
 
-/// Real-time 6-band FFT spectrum analyzer optimized for compact menu bar equalizers.
+/// Real-time FFT spectrum analyzer optimized for compact menu bar equalizers.
+/// Splits 45 Hz...11.5 kHz into 6 (default) to 16 log-spaced bands.
 public final class SpectrumAnalyzer {
+    /// Default number of bars.
     public static let barCount = 6
+    public static let barCountRange: ClosedRange<Int> = 4...16
 
     public let fftSize: Int
     private let halfSize: Int
@@ -21,8 +24,24 @@ public final class SpectrumAnalyzer {
     private var agcNeedsSeed = true
     private static let initialAGCPeakDB: Float = -30.0
     private var smoothedBars: [Double] = [Double](repeating: 0, count: barCount)
+    private var peakBars: [Double] = [Double](repeating: 0, count: barCount)
+    private var peakHold: [Double] = [Double](repeating: 0, count: barCount)
+    private var peakVelocity: [Double] = [Double](repeating: 0, count: barCount)
 
-    private static let bandRanges: [(low: Double, high: Double)] = [
+    /// Number of bars (frequency bands) currently produced.
+    public private(set) var bandCount = SpectrumAnalyzer.barCount
+    private var ranges: [(low: Double, high: Double)] = SpectrumAnalyzer.bandRanges(count: SpectrumAnalyzer.barCount)
+    private var tiltGains: [Float] = SpectrumAnalyzer.tiltGains(count: SpectrumAnalyzer.barCount)
+    private var islandSlots: [Int] = SpectrumAnalyzer.islandSlots(count: SpectrumAnalyzer.barCount)
+    private var islandScales: [Double] = SpectrumAnalyzer.islandScales(count: SpectrumAnalyzer.barCount)
+
+    /// Smoothing time constants (seconds): how fast bars rise and fall.
+    public var attackTime: Double = 0.030
+    public var decayTime: Double = 0.145
+    /// Track falling peak markers (the little caps above the bars).
+    public var tracksPeaks = false
+
+    private static let defaultBandRanges: [(low: Double, high: Double)] = [
         (45, 110),     // 0: Sub-bass
         (110, 260),    // 1: Bass / kick punch
         (260, 650),    // 2: Low-mids / warmth
@@ -31,11 +50,63 @@ public final class SpectrumAnalyzer {
         (4200, 11500)  // 5: Brilliance / hi-hats
     ]
 
-    private static let spectralTiltGains: [Float] = [
+    private static let defaultTiltGains: [Float] = [
         0.82, 0.92, 1.05, 1.28, 1.60, 2.15
     ]
 
-    public init(fftSize: Int = 2048) {
+    /// Band edges for `count` bars. 6 keeps the hand-tuned table; others are log-spaced.
+    static func bandRanges(count: Int) -> [(low: Double, high: Double)] {
+        if count == defaultBandRanges.count { return defaultBandRanges }
+        let low = 45.0, high = 11_500.0
+        let ratio = pow(high / low, 1.0 / Double(count))
+        return (0..<count).map { (low * pow(ratio, Double($0)), low * pow(ratio, Double($0 + 1))) }
+    }
+
+    /// Per-band gain that compensates for the natural spectral tilt of music.
+    static func tiltGains(count: Int) -> [Float] {
+        if count == defaultTiltGains.count { return defaultTiltGains }
+        return (0..<count).map { i in
+            let t = Double(i) / Double(count - 1) * Double(defaultTiltGains.count - 1)
+            let lower = Int(t.rounded(.down))
+            let upper = min(defaultTiltGains.count - 1, lower + 1)
+            let f = Float(t - Double(lower))
+            return defaultTiltGains[lower] * (1 - f) + defaultTiltGains[upper] * f
+        }
+    }
+
+    /// "Island" layout: which band sits in each slot (punchy low-mids in the middle, air and
+    /// sub-bass on the outside).
+    static func islandSlots(count: Int) -> [Int] {
+        if count == 6 { return [4, 2, 1, 3, 0, 5] }
+        let center = Double(count - 1) / 2
+        // Slots from the middle outwards, left slot first on ties.
+        let slotOrder = (0..<count).sorted {
+            let a = abs(Double($0) - center), b = abs(Double($1) - center)
+            return a == b ? $0 < $1 : a < b
+        }
+        // Bands by importance: closest to the kick/vocal region first.
+        let bandOrder = (0..<count).sorted {
+            abs(Double($0) / Double(count - 1) - 0.45) < abs(Double($1) / Double(count - 1) - 0.45)
+        }
+        var slots = [Int](repeating: 0, count: count)
+        for (rank, slot) in slotOrder.enumerated() {
+            slots[slot] = bandOrder[rank]
+        }
+        return slots
+    }
+
+    /// Height envelope for the island layout: full in the middle, 62 % at the edges.
+    static func islandScales(count: Int) -> [Double] {
+        if count == 6 { return [0.62, 0.86, 1.00, 1.00, 0.86, 0.62] }
+        let center = Double(count - 1) / 2
+        return (0..<count).map { slot in
+            let d = abs(Double(slot) - center)
+            let t = center > 0.5 ? max(0, (d - 0.5) / (center - 0.5)) : 0
+            return 1.0 - 0.38 * pow(t, 1.4)
+        }
+    }
+
+    public init(fftSize: Int = 2048, barCount: Int = SpectrumAnalyzer.barCount) {
         precondition(fftSize > 0 && (fftSize & (fftSize - 1)) == 0, "fftSize must be a power of 2")
         self.fftSize = fftSize
         self.halfSize = fftSize / 2
@@ -52,6 +123,22 @@ public final class SpectrumAnalyzer {
         self.realBuffer = [Float](repeating: 0, count: halfSize)
         self.imagBuffer = [Float](repeating: 0, count: halfSize)
         self.squaredMagnitudes = [Float](repeating: 0, count: halfSize)
+        setBarCount(barCount)
+    }
+
+    /// Changes the number of bars (clamped to `barCountRange`) and clears the smoothing state.
+    public func setBarCount(_ count: Int) {
+        let n = min(Self.barCountRange.upperBound, max(Self.barCountRange.lowerBound, count))
+        guard n != bandCount || smoothedBars.count != n else { return }
+        bandCount = n
+        ranges = Self.bandRanges(count: n)
+        tiltGains = Self.tiltGains(count: n)
+        islandSlots = Self.islandSlots(count: n)
+        islandScales = Self.islandScales(count: n)
+        smoothedBars = [Double](repeating: 0, count: n)
+        peakBars = [Double](repeating: 0, count: n)
+        peakHold = [Double](repeating: 0, count: n)
+        peakVelocity = [Double](repeating: 0, count: n)
     }
 
     deinit {
@@ -60,7 +147,12 @@ public final class SpectrumAnalyzer {
 
     /// True once all smoothed bar values have decayed to rest (`< 0.004`).
     public var isSettledAtRest: Bool {
-        smoothedBars.allSatisfy { $0 < 0.004 }
+        smoothedBars.allSatisfy { $0 < 0.004 } && (!tracksPeaks || peakBars.allSatisfy { $0 < 0.004 })
+    }
+
+    /// Falling peak markers in `0...1` (all zero unless `tracksPeaks` is on).
+    public var currentPeaks: [Double] {
+        peakBars
     }
 
     /// Current smoothed normalized bar heights in `0...1`.
@@ -68,7 +160,7 @@ public final class SpectrumAnalyzer {
         smoothedBars
     }
 
-    /// Computes updated normalized `[0...1]` heights for the 6 visualizer bars.
+    /// Computes updated normalized `[0...1]` heights for the visualizer bars.
     /// When `isActive` is `false`, bars smoothly decay toward `0`.
     public func process(
         samples: [Float],
@@ -82,7 +174,7 @@ public final class SpectrumAnalyzer {
 
         let targets: [Double]
         if isActive && samples.count == fftSize && sampleRate > 8_000 {
-            let rawBands = computeSixBandLevels(
+            let rawBands = computeBandLevels(
                 samples: samples,
                 sampleRate: sampleRate,
                 sensitivity: sensitivity,
@@ -91,19 +183,20 @@ public final class SpectrumAnalyzer {
             targets = mapBandsToStyle(rawBands, style: style)
         } else {
             // Keep the last calibration while idle: resuming at the same volume is instant.
-            targets = [Double](repeating: 0, count: Self.barCount)
+            targets = [Double](repeating: 0, count: bandCount)
         }
 
-        let attackAlpha = 1.0 - exp(-dt / 0.030)
-        let decayAlpha = 1.0 - exp(-dt / 0.145)
+        let attackAlpha = 1.0 - exp(-dt / max(0.005, attackTime))
+        let decayAlpha = 1.0 - exp(-dt / max(0.02, decayTime))
 
-        for i in 0..<Self.barCount {
+        for i in 0..<bandCount {
             let target = targets[i]
             let current = smoothedBars[i]
             let alpha = target > current ? attackAlpha : decayAlpha
             let next = current + (target - current) * alpha
             smoothedBars[i] = next < 0.001 ? 0.0 : min(1.0, next)
         }
+        updatePeaks(deltaTime: dt)
 
         return smoothedBars
     }
@@ -112,12 +205,44 @@ public final class SpectrumAnalyzer {
     public func reset() {
         agcPeakDB = Self.initialAGCPeakDB
         agcNeedsSeed = true
-        for i in 0..<Self.barCount {
+        for i in 0..<bandCount {
             smoothedBars[i] = 0
+            peakBars[i] = 0
+            peakHold[i] = 0
+            peakVelocity[i] = 0
         }
     }
 
-    private func computeSixBandLevels(
+    /// Peak caps: jump up with the bar, hold briefly, then fall with gravity.
+    private func updatePeaks(deltaTime dt: Double) {
+        guard tracksPeaks else {
+            if peakBars.contains(where: { $0 != 0 }) {
+                for i in 0..<bandCount { peakBars[i] = 0; peakHold[i] = 0; peakVelocity[i] = 0 }
+            }
+            return
+        }
+        for i in 0..<bandCount {
+            let level = smoothedBars[i]
+            if level >= peakBars[i] {
+                peakBars[i] = level
+                peakHold[i] = 0.30
+                peakVelocity[i] = 0
+            } else if peakHold[i] > 0 {
+                peakHold[i] -= dt
+            } else {
+                peakVelocity[i] += 4.0 * dt
+                let next = peakBars[i] - peakVelocity[i] * dt
+                if next <= level {
+                    peakBars[i] = level
+                    peakVelocity[i] = 0
+                } else {
+                    peakBars[i] = next < 0.001 ? 0 : next
+                }
+            }
+        }
+    }
+
+    private func computeBandLevels(
         samples: [Float],
         sampleRate: Double,
         sensitivity: Double,
@@ -145,10 +270,10 @@ public final class SpectrumAnalyzer {
 
         let binHz = sampleRate / Double(fftSize)
         let normScale = 1.0 / Float(fftSize)
-        var bandDBs = [Float](repeating: -80.0, count: Self.barCount)
+        var bandDBs = [Float](repeating: -80.0, count: bandCount)
         var frameMaxDB: Float = -120.0
 
-        for (index, range) in Self.bandRanges.enumerated() {
+        for (index, range) in ranges.enumerated() {
             let startBin = max(1, Int(floor(range.low / binHz)))
             let endBin = min(halfSize - 1, max(startBin, Int(ceil(range.high / binHz))))
             let count = endBin - startBin + 1
@@ -165,7 +290,7 @@ public final class SpectrumAnalyzer {
 
             let rmsMag = sqrtf(sumSq / Float(max(1, count))) * normScale
             let peakMag = sqrtf(peakSq) * normScale
-            let weightedMag = (0.60 * peakMag + 0.40 * rmsMag) * Self.spectralTiltGains[index]
+            let weightedMag = (0.60 * peakMag + 0.40 * rmsMag) * tiltGains[index]
 
             let db = 20.0 * log10f(max(weightedMag, 1e-6))
             bandDBs[index] = db
@@ -176,7 +301,7 @@ public final class SpectrumAnalyzer {
 
         // Effectively digital silence: don't let AGC chase the noise floor.
         if frameMaxDB < -96.0 {
-            return [Double](repeating: 0, count: Self.barCount)
+            return [Double](repeating: 0, count: bandCount)
         }
 
         // Rolling automatic gain control. The process tap delivers audio *after* the system
@@ -208,21 +333,16 @@ public final class SpectrumAnalyzer {
     }
 
     private func mapBandsToStyle(_ bands: [Double], style: EqualizerStyle) -> [Double] {
-        guard bands.count == Self.barCount else { return bands }
+        guard bands.count == bandCount else { return bands }
         switch style {
         case .classic:
             return bands
         case .island:
-            // Arrange 6 real frequency bands in a balanced Dynamic-Island envelope:
+            // Arrange the real frequency bands in a balanced Dynamic-Island envelope:
             // outer sparkle/air, inner warmth/sub-bass, center punch/vocals.
-            return [
-                bands[4] * 0.62,
-                bands[2] * 0.86,
-                bands[1] * 1.00,
-                bands[3] * 1.00,
-                bands[0] * 0.86,
-                bands[5] * 0.62
-            ]
+            return (0..<bandCount).map { slot in
+                bands[islandSlots[slot]] * islandScales[slot]
+            }
         }
     }
 }

@@ -343,6 +343,48 @@ struct PlayerPopoverView: View {
                 toggleRow("Фон в цвет обложки", \.tintGlassWithArtwork, controller.updateTintGlassWithArtwork)
             }
 
+            settingsGroup("Эквалайзер") {
+                row("Количество") {
+                    Picker("", selection: binding(\.barCount, controller.updateBarCount)) {
+                        ForEach(VisualizerSettings.barCountOptions, id: \.self) { Text("\($0)").tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                }
+                rowDivider
+                row("Форма") {
+                    Picker("", selection: binding(\.barShape, controller.updateBarShape)) {
+                        ForEach(BarShape.allCases) { Text($0.localizedName).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                }
+                rowDivider
+                row("Толщина") {
+                    Slider(
+                        value: binding(\.barThickness, controller.updateBarThickness),
+                        in: VisualizerSettings.barThicknessRange,
+                        step: 0.1
+                    )
+                    .controlSize(.mini)
+                    .frame(width: 100)
+                }
+                rowDivider
+                toggleRow("Градиент", \.gradientBars, controller.updateGradientBars)
+                rowDivider
+                toggleRow("Свечение", \.glowBars, controller.updateGlowBars)
+                rowDivider
+                toggleRow("Пики", \.showPeakCaps, controller.updateShowPeakCaps)
+                rowDivider
+                row("Движение") {
+                    Picker("", selection: binding(\.motion, controller.updateMotion)) {
+                        ForEach(MotionStyle.allCases) { Text($0.localizedName).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                }
+            }
+
             settingsGroup("Название") {
                 row("В капсуле") {
                     Picker("", selection: binding(\.titleDisplay, controller.updateTitleDisplay)) {

@@ -32,9 +32,11 @@ final class StatusItemHostingView<Content: View>: NSHostingView<Content> {
     }
 }
 
-/// Reusable 6-bar capsule equalizer view shared between the menu bar pill and the popover preview.
+/// Reusable equalizer view shared by the menu bar pill: bars with an optional gradient, glow and
+/// falling peak caps.
 struct EqualizerBarsView: View {
     let levels: [Double]
+    var peaks: [Double] = []
     let isPlaying: Bool
     var barWidth: CGFloat = 1.8
     var spacing: CGFloat = 1.4
@@ -43,23 +45,78 @@ struct EqualizerBarsView: View {
     var activeOpacity: Double = 0.78
     var idleOpacity: Double = 0.40
     var color: Color = .white
+    var shape: BarShape = .rounded
+    var gradient = false
+    var glow = false
+    var showPeakCaps = false
 
-    private static let restingEnvelope: [Double] = [0.0, 0.04, 0.08, 0.08, 0.04, 0.0]
+    /// Gentle bell shape shown while paused so the pill never looks empty.
+    private func restingLevel(_ index: Int, of count: Int) -> Double {
+        guard count > 1 else { return 0 }
+        let t = Double(index) / Double(count - 1)
+        return 0.08 * pow(max(0, sin(Double.pi * t)), 1.5)
+    }
+
+    private var capThickness: CGFloat { max(1.4, barWidth * 0.55) }
+    private let capGap: CGFloat = 1.6
 
     var body: some View {
-        HStack(alignment: .center, spacing: spacing) {
-            ForEach(0..<SpectrumAnalyzer.barCount, id: \.self) { index in
-                let level = index < levels.count ? levels[index] : 0
-                let effective = max(level, isPlaying ? 0.02 : Self.restingEnvelope[index])
-                let height = minHeight + CGFloat(min(1.0, max(0.0, effective))) * (maxHeight - minHeight)
+        let count = levels.count
+        // Leave room above/below the bars for the caps so they never clip.
+        let barMax = showPeakCaps ? maxHeight - 2 * (capThickness + capGap) : maxHeight
+        let opacity = isPlaying ? activeOpacity : idleOpacity
 
-                Capsule(style: .continuous)
-                    .fill(color.opacity(isPlaying ? activeOpacity : idleOpacity))
-                    .frame(width: barWidth, height: height)
+        HStack(alignment: .center, spacing: spacing) {
+            ForEach(0..<count, id: \.self) { index in
+                let level = levels[index]
+                let effective = max(level, isPlaying ? 0.02 : restingLevel(index, of: count))
+                let height = minHeight + CGFloat(min(1.0, max(0.0, effective))) * (barMax - minHeight)
+
+                ZStack {
+                    barShape(height: height, opacity: opacity)
+                    if showPeakCaps && isPlaying {
+                        let peak = index < peaks.count ? peaks[index] : 0
+                        let peakHeight = minHeight + CGFloat(min(1.0, max(0.0, peak))) * (barMax - minHeight)
+                        let offset = min(peakHeight / 2 + capGap + capThickness / 2, (maxHeight - capThickness) / 2)
+                        cap(opacity: opacity).offset(y: -offset)
+                        cap(opacity: opacity).offset(y: offset)
+                    }
+                }
+                .frame(width: barWidth, height: maxHeight)
             }
         }
         .frame(height: maxHeight, alignment: .center)
+        .shadow(color: color.opacity(glow && isPlaying ? 0.6 : 0), radius: 3.5)
         .animation(.easeInOut(duration: 0.4), value: color)
+        .animation(.easeInOut(duration: 0.3), value: isPlaying)
+    }
+
+    private func barShape(height: CGFloat, opacity: Double) -> some View {
+        fillShape
+            .fill(fill(opacity: opacity))
+            .frame(width: barWidth, height: height)
+    }
+
+    private func cap(opacity: Double) -> some View {
+        fillShape
+            .fill(color.opacity(min(1, opacity + 0.08)))
+            .frame(width: barWidth, height: capThickness)
+    }
+
+    private var fillShape: AnyShape {
+        switch shape {
+        case .rounded: return AnyShape(Capsule(style: .continuous))
+        case .square: return AnyShape(RoundedRectangle(cornerRadius: min(1, barWidth / 3), style: .continuous))
+        case .line: return AnyShape(Rectangle())
+        }
+    }
+
+    /// Solid color, or edges-to-core gradient (lighter in the middle of each bar).
+    private func fill(opacity: Double) -> AnyShapeStyle {
+        guard gradient else { return AnyShapeStyle(color.opacity(opacity)) }
+        let core = color.mix(with: .white, by: 0.55).opacity(min(1, opacity + 0.08))
+        let edge = color.opacity(opacity * 0.85)
+        return AnyShapeStyle(LinearGradient(colors: [edge, core, edge], startPoint: .top, endPoint: .bottom))
     }
 }
 
@@ -170,21 +227,26 @@ struct StatusBarPillView: View {
             }
             EqualizerBarsView(
                 levels: controller.bars,
+                peaks: controller.peaks,
                 isPlaying: controller.isActivelyVisualizing && controller.bars.contains(where: { $0 > 0.004 })
                     || controller.track.state == .playing,
-                barWidth: m.barWidth,
+                barWidth: m.effectiveBarWidth(for: controller.settings),
                 spacing: m.barSpacing,
                 minHeight: m.barMinHeight,
                 maxHeight: m.barMaxHeight,
                 activeOpacity: 0.92,
                 idleOpacity: 0.45,
-                color: controller.barColor
+                color: controller.barColor,
+                shape: controller.settings.barShape,
+                gradient: controller.settings.gradientBars,
+                glow: controller.settings.glowBars,
+                showPeakCaps: controller.settings.showPeakCaps
             )
             .frame(maxWidth: .infinity)
         }
         .padding(.leading, m.artworkInset)
         .padding(.trailing, m.trailingPadding)
-        .frame(width: m.width + controller.titleExtraWidth, height: m.height)
+        .frame(width: m.width + controller.pillExtraWidth, height: m.height)
         .capsuleBackground(
             controller.settings.pillBackground,
             tint: controller.capsuleTint,
